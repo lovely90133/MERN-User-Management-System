@@ -123,29 +123,70 @@ exports.delete = async (req, res, next) => {
     }
 }
 
+const parseCSVLine = (line) => {
+    const result = []
+    let current = ''
+    let inQuotes = false
+    
+    for (let i = 0; i < line.length; i++) {
+        const char = line[i]
+        const nextChar = line[i + 1]
+        
+        if (inQuotes) {
+            if (char === '"' && nextChar === '"') {
+                current += '"'
+                i++
+            } else if (char === '"') {
+                inQuotes = false
+            } else {
+                current += char
+            }
+        } else {
+            if (char === '"') {
+                inQuotes = true
+            } else if (char === ',') {
+                result.push(current.trim())
+                current = ''
+            } else {
+                current += char
+            }
+        }
+    }
+    
+    result.push(current.trim())
+    
+    if (inQuotes) {
+        return null
+    }
+    
+    return result
+}
+
 const parseCSV = (buffer) => {
     return new Promise((resolve, reject) => {
         const results = []
         const content = buffer.toString('utf-8')
         const lines = content.split(/\r?\n/)
         
-        let headerLine = null
+        let headerValues = null
         let headerLineNumber = 0
         
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i].trim()
             if (line && line.includes(',')) {
-                headerLine = lines[i]
-                headerLineNumber = i + 1
-                break
+                const parsed = parseCSVLine(lines[i])
+                if (parsed && parsed.length > 0) {
+                    headerValues = parsed.map(h => h.trim().toLowerCase())
+                    headerLineNumber = i + 1
+                    break
+                }
             }
         }
         
-        if (!headerLine) {
+        if (!headerValues) {
             return reject(new Error('No valid header row found in CSV'))
         }
         
-        const headers = headerLine.split(',').map(h => h.trim().toLowerCase())
         const dataLines = []
         
         for (let i = headerLineNumber; i < lines.length; i++) {
@@ -160,11 +201,19 @@ const parseCSV = (buffer) => {
         }
         
         for (const { lineNumber, content } of dataLines) {
-            const values = content.split(',')
-            const row = {}
+            const values = parseCSVLine(content)
             
-            for (let j = 0; j < headers.length; j++) {
-                const header = headers[j]
+            if (values === null) {
+                return reject(new Error(`Invalid CSV format at line ${lineNumber}: unclosed quote`))
+            }
+            
+            if (values.length !== headerValues.length) {
+                return reject(new Error(`Column count mismatch at line ${lineNumber}: expected ${headerValues.length} columns, got ${values.length}`))
+            }
+            
+            const row = {}
+            for (let j = 0; j < headerValues.length; j++) {
+                const header = headerValues[j]
                 const value = values[j] ? values[j].trim() : ''
                 row[header] = value
             }
