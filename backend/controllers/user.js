@@ -1,6 +1,4 @@
 const bcrypt = require('bcrypt')
-const csv = require('csv-parser')
-const { Readable } = require('stream')
 const User = require('../models/user/User')
 const ROLES_LIST = require('../config/rolesList')
 const { CustomError } = require('../middleware/errorHandler')
@@ -128,15 +126,54 @@ exports.delete = async (req, res, next) => {
 const parseCSV = (buffer) => {
     return new Promise((resolve, reject) => {
         const results = []
-        const stream = Readable.from(buffer.toString('utf-8'))
+        const content = buffer.toString('utf-8')
+        const lines = content.split(/\r?\n/)
         
-        stream
-            .pipe(csv({
-                mapHeaders: ({ header }) => header.trim().toLowerCase()
-            }))
-            .on('data', (data) => results.push(data))
-            .on('end', () => resolve(results))
-            .on('error', (error) => reject(error))
+        let headerLine = null
+        let headerLineNumber = 0
+        
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i].trim()
+            if (line && line.includes(',')) {
+                headerLine = lines[i]
+                headerLineNumber = i + 1
+                break
+            }
+        }
+        
+        if (!headerLine) {
+            return reject(new Error('No valid header row found in CSV'))
+        }
+        
+        const headers = headerLine.split(',').map(h => h.trim().toLowerCase())
+        const dataLines = []
+        
+        for (let i = headerLineNumber; i < lines.length; i++) {
+            const line = lines[i]
+            const trimmedLine = line.trim()
+            if (trimmedLine) {
+                dataLines.push({
+                    lineNumber: i + 1,
+                    content: line
+                })
+            }
+        }
+        
+        for (const { lineNumber, content } of dataLines) {
+            const values = content.split(',')
+            const row = {}
+            
+            for (let j = 0; j < headers.length; j++) {
+                const header = headers[j]
+                const value = values[j] ? values[j].trim() : ''
+                row[header] = value
+            }
+            
+            row.__lineNumber = lineNumber
+            results.push(row)
+        }
+        
+        resolve(results)
     })
 }
 
@@ -164,9 +201,9 @@ exports.importCSV = async (req, res, next) => {
 
         for (let i = 0; i < rows.length; i++) {
             const row = rows[i]
-            const rowNumber = i + 2
+            const rowNumber = row.__lineNumber
 
-            const { rowIndex, errors, validated } = validateCSVRow(row, rowNumber)
+            const { errors, validated } = validateCSVRow(row, rowNumber)
 
             if (errors.length > 0) {
                 validationErrors.push({
@@ -188,7 +225,8 @@ exports.importCSV = async (req, res, next) => {
 
             validatedUsers.push({
                 ...validated,
-                originalRow: row
+                originalRow: row,
+                __lineNumber: rowNumber
             })
         }
 
@@ -205,7 +243,7 @@ exports.importCSV = async (req, res, next) => {
                     const user = validatedUsers[i]
                     if (existingEmails.has(user.email.toLowerCase())) {
                         validationErrors.push({
-                            row: user.rowIndex || (i + 2),
+                            row: user.__lineNumber,
                             errors: [{ field: 'email', message: 'Email already exists in database' }]
                         })
                         validatedUsers.splice(i, 1)
