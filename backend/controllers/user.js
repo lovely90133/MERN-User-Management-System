@@ -1,8 +1,10 @@
 const bcrypt = require('bcrypt')
+const csv = require('csv-parser')
+const { Readable } = require('stream')
 const User = require('../models/user/User')
 const ROLES_LIST = require('../config/rolesList')
 const { CustomError } = require('../middleware/errorHandler')
-const { validateAuthInputField, validateObjectId } = require('../utils/validation')
+const { validateAuthInputField, validateObjectId, validateCSVRow } = require('../utils/validation')
 
 exports.getAll = async (req, res, next) => {
     try {
@@ -118,6 +120,158 @@ exports.delete = async (req, res, next) => {
         if (!user) throw new CustomError(400).json('User not found', 404)
     
         res.status(200).json(user)
+    } catch (error) {
+        next(error)
+    }
+}
+
+const parseCSV = (buffer) => {
+    return new Promise((resolve, reject) => {
+        const results = []
+        const stream = Readable.from(buffer.toString('utf-8'))
+        
+        stream
+            .pipe(csv({
+                mapHeaders: ({ header }) => header.trim().toLowerCase()
+            }))
+            .on('data', (data) => results.push(data))
+            .on('end', () => resolve(results))
+            .on('error', (error) => reject(error))
+    })
+}
+
+const generateDefaultPassword = (email, name) => {
+    const base = (name?.substring(0, 3) || 'User') + (email?.split('@')[0]?.substring(0, 3) || 'Test')
+    const random = Math.random().toString(36).substring(2, 6)
+    return base.charAt(0).toUpperCase() + base.slice(1) + '@' + random + '123'
+}
+
+exports.importCSV = async (req, res, next) => {
+    try {
+        if (!req.file) {
+            throw new CustomError('No CSV file provided', 400)
+        }
+
+        const rows = await parseCSV(req.file.buffer)
+        
+        if (!rows.length) {
+            throw new CustomError('CSV file is empty', 400)
+        }
+
+        const validationErrors = []
+        const validatedUsers = []
+        const emailSet = new Set()
+
+        for (let i = 0; i < rows.length; i++) {
+            const row = rows[i]
+            const rowNumber = i + 2
+
+            const { rowIndex, errors, validated } = validateCSVRow(row, rowNumber)
+
+            if (errors.length > 0) {
+                validationErrors.push({
+                    row: rowNumber,
+                    errors: errors.map(e => ({ field: e.field, message: e.message }))
+                })
+                continue
+            }
+
+            const emailLower = validated.email.toLowerCase()
+            if (emailSet.has(emailLower)) {
+                validationErrors.push({
+                    row: rowNumber,
+                    errors: [{ field: 'email', message: 'Duplicate email in CSV file' }]
+                })
+                continue
+            }
+            emailSet.add(emailLower)
+
+            validatedUsers.push({
+                ...validated,
+                originalRow: row
+            })
+        }
+
+        if (validatedUsers.length > 0) {
+            const emailsToCheck = validatedUsers.map(u => u.email)
+            const existingUsers = await User.find({ 
+                email: { $in: emailsToCheck } 
+            }).collation({ locale: 'en', strength: 2 }).lean().exec()
+
+            if (existingUsers.length > 0) {
+                const existingEmails = new Set(existingUsers.map(u => u.email.toLowerCase()))
+                
+                for (let i = validatedUsers.length - 1; i >= 0; i--) {
+                    const user = validatedUsers[i]
+                    if (existingEmails.has(user.email.toLowerCase())) {
+                        validationErrors.push({
+                            row: user.rowIndex || (i + 2),
+                            errors: [{ field: 'email', message: 'Email already exists in database' }]
+                        })
+                        validatedUsers.splice(i, 1)
+                    }
+                }
+            }
+        }
+
+        if (validationErrors.length > 0) {
+            return res.status(400).json({
+                success: false,
+                message: 'Validation failed',
+                totalRows: rows.length,
+                validRows: validatedUsers.length,
+                errorRows: validationErrors.length,
+                errors: validationErrors.sort((a, b) => a.row - b.row)
+            })
+        }
+
+        if (req.roles.includes(ROLES_LIST.Admin)) {
+            const hasAdminRole = validatedUsers.some(u => u.role === ROLES_LIST.Admin || u.role === ROLES_LIST.Root)
+            if (hasAdminRole) {
+                throw new CustomError('Not authorized to create admin or root users', 401)
+            }
+        }
+
+        if (req.roles.includes(ROLES_LIST.Root) === false) {
+            const hasRootRole = validatedUsers.some(u => u.role === ROLES_LIST.Root)
+            if (hasRootRole) {
+                throw new CustomError('Not authorized to create root users', 401)
+            }
+        }
+
+        const usersToCreate = []
+        for (const user of validatedUsers) {
+            const password = generateDefaultPassword(user.email, user.name)
+            const hashedPassword = await bcrypt.hash(password, 10)
+            
+            usersToCreate.push({
+                name: user.name,
+                email: user.email,
+                phone: user.phone || undefined,
+                password: { hashed: hashedPassword },
+                roles: [user.role],
+                active: true
+            })
+        }
+
+        const createdUsers = await User.create(usersToCreate)
+
+        const result = {
+            success: true,
+            message: 'Users imported successfully',
+            totalRows: rows.length,
+            createdCount: createdUsers.length,
+            users: createdUsers.map(u => ({
+                _id: u._id,
+                name: u.name,
+                email: u.email,
+                phone: u.phone,
+                roles: u.roles,
+                active: u.active
+            }))
+        }
+
+        res.status(201).json(result)
     } catch (error) {
         next(error)
     }

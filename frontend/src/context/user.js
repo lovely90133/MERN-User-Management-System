@@ -8,6 +8,8 @@ export const userReducer = (state, action) => {
             return { users: action.payload }
         case 'CREATE_USER':
             return { users: [action.payload, ...state.users] }
+        case 'IMPORT_USERS':
+            return { users: [...action.payload, ...(state.users || [])] }
         case 'UPDATE_USER':
             return { users: action.payload }
         case 'DELETE_USER':

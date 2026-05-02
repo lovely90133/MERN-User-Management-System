@@ -7,6 +7,7 @@ import { usePathContext } from '../context/path'
 import useAxiosPrivate from '../hooks/useAxiosPrivate'
 import Details from '../components/users/Index'
 import Add from '../components/users/Add'
+import Import from '../components/users/Import'
 import io from 'socket.io-client'
 
 const User = () => {
@@ -65,7 +66,10 @@ const User = () => {
     <>
       {admin && (
         <>
-          <Add />
+          <div className="d-flex align-items-center">
+            <Add />
+            <Import />
+          </div>
           
           <div className="input-group mt-2 mb-3">
             <input type="search" className="form-control" placeholder="Search..." value={query} onChange={e => setQuery(e.target.value)}/>
